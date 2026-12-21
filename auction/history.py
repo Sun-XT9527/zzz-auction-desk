@@ -1,0 +1,186 @@
+"""Read-only view of local observations. Never schedules a decision."""
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import sqlite3
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel, QPushButton,
+                               QTextEdit, QVBoxLayout)
+
+PHASES={"buy":"个人线索","public":"公共线索","clue_bid":"线索拍卖","early":"提前抢拍",
+        "final":"最终竞拍","history":"已有线索","idle":"大厅","settlement":"结算","paused":"弹窗遮挡","unknown":"等待稳定画面"}
+ACTIONS={"rank_clues":"线索优先级","buy_clue":"购买线索","bid_clue":"竞拍线索","hold":"等待","pass":"放弃出价",
+         "skip":"跳过","early_auction":"发起抢拍","bid_lot":"竞拍盲盒"}
+
+
+def money(n):
+    return f"{n:,}" if type(n) is int else "—"
+
+
+def rank_rows(result,actions):
+    prices={a["id"]:a["cost"] for a in actions if a["action"]=="bid_clue"}
+    rows=[]
+    for item in result["ranking"]:
+        idx=item["id"]
+        price=prices.get(idx)
+        value=item["expected"]
+        state=("不拍" if not value else "不可拍" if price is None else
+               "超价" if price>value else "范围内")
+        rows.append((idx,value,price,state))
+    return rows
+
+
+def history_path():
+    return Path(os.getenv("LOCALAPPDATA","."))/"AuctionDesk"/"history.sqlite3"
+
+
+def query(path, sql, args=()):
+    if not path.is_file():
+        return []
+    with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=.25)) as db:
+        return db.execute(sql,args).fetchall()
+
+
+def games(path):
+    return query(path, """
+        SELECT game_id,datetime(min(created),'localtime'),kind
+        FROM log WHERE kind IN ('live','replay')
+          AND CASE WHEN json_valid(data) THEN json_extract(data,'$.observation.phase') END
+              IN ('buy','public','clue_bid','early','final','history','settlement')
+        GROUP BY game_id,kind ORDER BY max(rowid) DESC LIMIT 100
+    """)
+
+
+def details(path,gid):
+    rows=query(path,"SELECT at,kind,data FROM log WHERE game_id=? ORDER BY rowid",(gid,))
+    g={}
+    result={}
+    known=[]
+    timeline=[]
+    issues=[]
+    tokens=calls=0
+    last_bids=None
+    start=None
+    for at,kind,raw in rows:
+        if start is None:
+            start=at
+        ts=f"{at if kind=='replay' else at-start:5.1f}s"
+        data=json.loads(raw)
+        if kind=="cloud":
+            calls+=data.get("attempts",1)
+            tokens+=data.get("tokens") or 0
+            decision=data.get("result")
+            status=data.get("status","—")
+            elapsed=money(data.get("ms"))
+            line=f"{ts}    云端 · {status} · {elapsed} ms"
+            if data.get("reissued"):
+                line+=" · 补发"
+            if data.get("recheck_ms"):
+                line+=f" · 画面复核 {money(data['recheck_ms'])} ms"
+            if decision:
+                line+="    "+ACTIONS.get(decision["decision"],"—")
+                if decision.get("ranking"):
+                    line+="    "+"   ".join(f"#{r['id']} "+(money(r["expected"]) if r["expected"] else "不拍")
+                                           for r in decision["ranking"])
+                if decision.get("target"):
+                    line+=f" #{decision['target']}"
+                bid=decision.get("lot_bid") or decision.get("clue_bid")
+                if bid:
+                    line+=f"   推荐 {money(bid.get('recommended'))}   上限 {money(bid.get('maximum'))}"
+                line+="\n             "+decision.get("reason","")
+            timeline.append(line)
+            continue
+        obs=data.get("observation",{})
+        phase=obs.get("phase")
+        if phase in ("unknown","idle","paused",None):
+            continue
+        state=data["state"]
+        g=state["game_state"]
+        known=state.get("known_clues",[])
+        if phase=="settlement":
+            result=g.get("settlement") or {}
+        if data.get("errors"):
+            issues.append(ts+"    "+"、".join(data["errors"]))
+        if phase=="final":
+            seats=g.get("seat_bids")
+            if not seats or seats==last_bids or data.get("errors"):
+                continue
+            last_bids=seats
+            line="    ".join(f"{k}P {money(v)}" for k,v in sorted(seats.items()))
+            timeline.append(f"{ts}    {line}")
+        elif phase=="early" and obs.get("initiator"):
+            timeline.append(f"{ts}    {obs['initiator']}P 发起抢拍")
+        elif data.get("request"):
+            opts=[str(a["id"])+"号 "+money(a["cost"]) for a in state["available_actions"] if a.get("id")]
+            opts.extend("可抢拍 "+money(a["cost"]) for a in state["available_actions"] if a["action"]=="early_auction")
+            timeline.append(f"{ts}    第 {g['round']} 轮 · {PHASES[phase]}    "+"    ".join(opts))
+    summary=(f"本人净收益  {money(result.get('self_profit'))}      盲盒价值  {money(result.get('value'))}"
+             if result else "未识别到完整结算")
+    lines=[f"{g.get('room','场次未知')}    入场费（配置） {money(g.get('entry_fee'))}    本局投入 {money(g.get('spent'))}",
+           f"最后可见最高价  {money(g.get('last_visible_high'))}    获拍者总花费  {money(result.get('winner_cost'))}",
+           f"获拍者净收益  {money(result.get('winner_profit'))}    云端 {calls} 次 · {tokens:,} tokens",
+           "",f"线索记录    {len(known)} 条"]
+    for c in known:
+        source=PHASES.get(c["source"],"线索")
+        lines.append(f"  {source}    {c['text']}")
+    lines+=["","报价与决策时间线",*(timeline or ["暂无记录"])]
+    if issues:
+        lines+=["","识别提示",*issues]
+    return summary,"\n".join(lines)
+
+
+class History(QDialog):
+    def __init__(self,parent,path=None):
+        super().__init__(parent)
+        self.path=path or history_path()
+        self.setWindowTitle("本地对局记录")
+        self.resize(700,610)
+        layout=QVBoxLayout(self)
+        layout.setContentsMargins(18,18,18,18)
+        layout.setSpacing(12)
+        top=QHBoxLayout()
+        self.picker=QComboBox()
+        self.picker.currentIndexChanged.connect(self.load)
+        top.addWidget(self.picker,1)
+        refresh=QPushButton("刷新")
+        refresh.clicked.connect(self.refresh)
+        top.addWidget(refresh)
+        layout.addLayout(top)
+        self.summary=QLabel()
+        self.summary.setTextFormat(Qt.PlainText)
+        self.summary.setObjectName("accent")
+        layout.addWidget(self.summary)
+        self.text=QTextEdit()
+        self.text.setReadOnly(True)
+        self.text.setStyleSheet("border:1px solid #364859;border-radius:6px;padding:10px")
+        layout.addWidget(self.text)
+        tip=QLabel("最近 100 局   ·   仅供复盘，所有报价均为历史记录   ·   — 表示未确认")
+        tip.setObjectName("muted")
+        layout.addWidget(tip)
+        self.refresh()
+
+    def refresh(self):
+        self.picker.clear()
+        self.summary.setText("暂无记录")
+        self.text.clear()
+        try:
+            rows=games(self.path)
+        except sqlite3.Error:
+            self.summary.setText("记录暂时不可读，请稍后刷新")
+            return
+        for gid,created,kind in rows:
+            label="录像回放" if kind=="replay" else "实时观察"
+            self.picker.addItem(f"{created}    ·    {label}    ·    {gid[:8]}",gid)
+
+    def load(self):
+        gid=self.picker.currentData()
+        if not gid:
+            return
+        try:
+            summary,text=details(self.path,gid)
+        except (ValueError,TypeError,KeyError,sqlite3.Error):
+            summary,text="该局记录不完整",""
+        self.summary.setText(summary)
+        self.text.setPlainText(text)

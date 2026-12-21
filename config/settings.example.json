@@ -1,0 +1,19 @@
+{
+  "window": "绝区零",
+  "fps": 5,
+  "room": "新贵场",
+  "entry_fee": 50000,
+  "risk": "均衡偏稳健",
+  "model": "qwen3.8-flash",
+  "endpoint": "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
+  "key_env": "DASHSCOPE_API_KEY",
+  "timeout": 8,
+  "reserve": 1.5,
+  "max_requests": 15,
+  "min_request_seconds": 2.5,
+  "max_connect_retries": 0,
+  "frame_ttl": 1.5,
+  "opacity": 0.96,
+  "x": 32,
+  "y": 80
+}

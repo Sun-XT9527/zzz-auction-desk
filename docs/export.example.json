@@ -1,0 +1,8 @@
+[
+  {
+    "source": "../runs/example.jsonl",
+    "game_id": "example-session",
+    "original_game_id": "example-match",
+    "verified_box_value": 1000000
+  }
+]

@@ -1,0 +1,10 @@
+{
+  "version": "3.4.0-20261217",
+  "catalog": "3.4.0",
+  "board": {"columns": 12, "rows": 10},
+  "rooms": {"大众场": 0, "新贵场": 50000, "富豪场": 100000},
+  "players": 4,
+  "max_final_bids": 5,
+  "early_auto_bid": false,
+  "compensation": null
+}
