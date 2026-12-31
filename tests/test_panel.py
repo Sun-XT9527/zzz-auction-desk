@@ -47,6 +47,38 @@ def test_delayed_ui_signal(panel):
     assert "过期" in panel.status.text()
 
 
+def test_video_requested_for_one_live_session_only(panel,monkeypatch):
+    import app
+    from types import SimpleNamespace
+    from pathlib import Path
+    from uuid import uuid4
+    target=Path(".research/recording-tests")/uuid4().hex
+    monkeypatch.setattr(panel,"video_dir",target)
+    monkeypatch.setattr(app.Recorder,"reserve",0)
+    monkeypatch.setattr(app.Worker,"start",lambda self:None)
+    monkeypatch.setattr(app.ctypes,"windll",SimpleNamespace(user32=SimpleNamespace(
+        SetWindowDisplayAffinity=lambda *args:True)))
+    assert not panel.record.isChecked()
+    panel.record.setChecked(True)
+    panel.capture_mode.setCurrentIndex(1)
+    assert not panel.record.isChecked() and not panel.record.isEnabled()
+    panel.capture_mode.setCurrentIndex(0)
+    panel.record.setChecked(True)
+    panel.follow_game.setChecked(False)
+    panel.start(None)
+    assert panel.job.args[0]["record_dir"]==str(target)
+    assert not panel.job.args[2] and not panel.record.isEnabled()
+    panel.show_data(dict(record_summary="已保存 1 段无声视频"))
+    panel.finished()
+    assert "已保存" in panel.video_info.text() and not panel.record.isChecked()
+    panel.follow_game.setChecked(True)
+    panel.record.setChecked(True)
+    panel.start("sample.mp4")
+    assert "record_dir" not in panel.job.args[0]
+    panel.finished()
+    panel.record.setChecked(False)
+
+
 def test_expiry_clears_quote_without_frames(panel):
     panel.show_data(sample(time.monotonic()+10))
     panel.expiry=time.monotonic()-1

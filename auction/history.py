@@ -7,7 +7,9 @@ import sqlite3
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel, QPushButton,
-                               QTextEdit, QVBoxLayout)
+                               QTextEdit, QVBoxLayout, QWidget, QTabWidget)
+from .statistics import Overview, matches
+from .settlement import Totals
 
 PHASES={"buy":"个人线索","public":"公共线索","clue_bid":"线索拍卖","early":"提前抢拍",
         "final":"最终竞拍","history":"已有线索","idle":"大厅","settlement":"结算","paused":"弹窗遮挡","unknown":"等待稳定画面"}
@@ -45,11 +47,15 @@ def query(path, sql, args=()):
 
 def games(path):
     return query(path, """
-        SELECT game_id,datetime(min(created),'localtime'),kind
-        FROM log WHERE kind IN ('live','replay')
-          AND CASE WHEN json_valid(data) THEN json_extract(data,'$.observation.phase') END
-              IN ('buy','public','clue_bid','early','final','history','settlement')
-        GROUP BY game_id,kind ORDER BY max(rowid) DESC LIMIT 100
+        SELECT game_id,datetime(min(created),'localtime'),
+               CASE WHEN kind='replay' THEN 'replay' ELSE 'live' END AS source
+        FROM log WHERE kind IN ('live','replay','diagnostic')
+        GROUP BY game_id,source
+        HAVING max(CASE WHEN kind IN ('live','replay') AND json_valid(data)
+                        THEN json_extract(data,'$.observation.phase') END
+                   IN ('buy','public','clue_bid','early','final','history','settlement'))
+             OR (max(kind='diagnostic') AND NOT max(kind='live'))
+        ORDER BY max(rowid) DESC LIMIT 100
     """)
 
 
@@ -57,6 +63,10 @@ def details(path,gid):
     rows=query(path,"SELECT at,kind,data FROM log WHERE game_id=? ORDER BY rowid",(gid,))
     g={}
     result={}
+    totals=Totals()
+    decisions=0
+    blocked=0
+    offline=False
     known=[]
     timeline=[]
     issues=[]
@@ -68,11 +78,19 @@ def details(path,gid):
             start=at
         ts=f"{at if kind=='replay' else at-start:5.1f}s"
         data=json.loads(raw)
+        if kind=="diagnostic":
+            if data.get("reason","").startswith("离线") or data.get("offline"):
+                offline=True
+            phase=PHASES.get(data.get("phase"),"未知阶段")
+            timeline.append(f"{ts}    第 {data.get('round') or '—'} 轮 · {phase} · {data['reason']}")
+            continue
         if kind=="cloud":
             calls+=data.get("attempts",1)
             tokens+=data.get("tokens") or 0
             decision=data.get("result")
             status=data.get("status","—")
+            if data.get("error"):
+                status+=" · "+data["error"]
             elapsed=money(data.get("ms"))
             line=f"{ts}    云端 · {status} · {elapsed} ms"
             if data.get("reissued"):
@@ -99,8 +117,12 @@ def details(path,gid):
         state=data["state"]
         g=state["game_state"]
         known=state.get("known_clues",[])
+        decisions+=int(data.get("request") is True)
+        if phase in ("buy","public","clue_bid","final") and obs.get("balance") is None and obs.get("remaining_s") is None:
+            blocked+=1
         if phase=="settlement":
-            result=g.get("settlement") or {}
+            totals.add(obs.get("settlement") or g.get("settlement"),obs.get("ocr"))
+            result=totals.display()
         if data.get("errors"):
             issues.append(ts+"    "+"、".join(data["errors"]))
         if phase=="final":
@@ -122,10 +144,23 @@ def details(path,gid):
            f"最后可见最高价  {money(g.get('last_visible_high'))}    获拍者总花费  {money(result.get('winner_cost'))}",
            f"获拍者净收益  {money(result.get('winner_profit'))}    云端 {calls} 次 · {tokens:,} tokens",
            "",f"线索记录    {len(known)} 条"]
+    extra=[f"可决策快照 {decisions} 条"+("    ·    离线观察，云端未启用" if offline and not calls else "")]
+    if blocked:
+        extra.append(f"余额和倒计时同时缺失 {blocked} 条，检查浮窗遮挡或游戏布局")
+    if totals.skipped:
+        extra.append(f"忽略 {totals.skipped} 条结算动画或未完整显示的金额")
+    if totals.cross_checked:
+        extra.append("整箱价值经原始数字、总花费与获拍者净收益交叉核对，训练前仍需人工确认")
+    if totals.invalid:
+        extra.append("完整结算的金额无法核对，暂不采用整箱价值")
+    lines[3:3]=extra
     for c in known:
         source=PHASES.get(c["source"],"线索")
         lines.append(f"  {source}    {c['text']}")
     lines+=["","报价与决策时间线",*(timeline or ["暂无记录"])]
+    for readings,title in ((totals.values,"整箱价值"),(totals.profits,"本人净收益")):
+        if len(readings)>1:
+            issues.append(title+"读数冲突，需人工核对")
     if issues:
         lines+=["","识别提示",*issues]
     return summary,"\n".join(lines)
@@ -135,9 +170,19 @@ class History(QDialog):
     def __init__(self,parent,path=None):
         super().__init__(parent)
         self.path=path or history_path()
-        self.setWindowTitle("本地对局记录")
-        self.resize(700,610)
-        layout=QVBoxLayout(self)
+        self.setWindowTitle("历史统计与对局记录")
+        self.resize(805,635)
+        root=QVBoxLayout(self)
+        self.tabs=QTabWidget()
+        self.tabs.setStyleSheet("QTabBar::tab {padding:10px 24px;background:#202e3c;color:#bacbd7}"
+                                "QTabBar::tab:selected {color:#71e4ca;border-bottom:2px solid #71e4ca}"
+                                "QTabWidget::pane {border:1px solid #364859}")
+        root.addWidget(self.tabs)
+        self.overview=Overview()
+        self.tabs.addTab(self.overview,"实战统计")
+        detail=QWidget()
+        self.tabs.addTab(detail,"逐局复盘")
+        layout=QVBoxLayout(detail)
         layout.setContentsMargins(18,18,18,18)
         layout.setSpacing(12)
         top=QHBoxLayout()
@@ -146,7 +191,7 @@ class History(QDialog):
         top.addWidget(self.picker,1)
         refresh=QPushButton("刷新")
         refresh.clicked.connect(self.refresh)
-        top.addWidget(refresh)
+        self.tabs.setCornerWidget(refresh)
         layout.addLayout(top)
         self.summary=QLabel()
         self.summary.setTextFormat(Qt.PlainText)
@@ -167,7 +212,12 @@ class History(QDialog):
         self.text.clear()
         try:
             rows=games(self.path)
+            self.overview.rows=matches(self.path)
+            self.overview.render_rows()
         except sqlite3.Error:
+            self.overview.rows=[]
+            self.overview.render_rows()
+            self.overview.notes.setText("记录暂时不可读，请稍后刷新")
             self.summary.setText("记录暂时不可读，请稍后刷新")
             return
         for gid,created,kind in rows:

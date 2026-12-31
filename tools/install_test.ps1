@@ -5,7 +5,7 @@ $test = Join-Path $root (Join-Path '.research' ('deploy-' + [guid]::NewGuid().To
 $src = Join-Path $test 'extracted'
 $dest = Join-Path $test 'installed'
 $zip = Join-Path $root 'dist/AuctionDesk-0.1.zip'
-if ($Hud) { $zip = Join-Path $root 'dist/AuctionDesk-HUD-0.2.zip' }
+if ($Hud) { $zip = Join-Path $root 'dist/AuctionDesk-HUD-0.4.zip' }
 [IO.Compression.ZipFile]::ExtractToDirectory($zip,$src)
 $install = Join-Path $src 'Install.ps1'
 & $install -InstallDir $dest -NoShortcut
@@ -18,7 +18,7 @@ try {
 if (!$refused) { throw 'Existing installation may have been replaced.' }
 $exe = Join-Path $dest 'AuctionDesk.exe'
 $original = Join-Path $root 'dist/AuctionDesk/AuctionDesk.exe'
-if ($Hud) { $original = Join-Path $root 'dist/HUD-0.2/AuctionDesk/AuctionDesk.exe' }
+if ($Hud) { $original = Join-Path $root 'dist/HUD-0.4/AuctionDesk/AuctionDesk.exe' }
 if ((Get-FileHash -LiteralPath $exe).Hash -ne (Get-FileHash -LiteralPath $original).Hash) {
     throw 'Installed binary differs from build.'
 }

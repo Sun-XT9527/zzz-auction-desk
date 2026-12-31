@@ -6,6 +6,8 @@ from copy import deepcopy
 from .catalog import DB, MEASURES, candidates, semantic_key
 from .evidence import coverage, catalog_groups
 from .config import RULES
+from .phases import DECISION_PHASES
+from .settlement import Totals
 
 
 def compact(d):
@@ -32,6 +34,7 @@ class Game:
         self.unread={}
         self.coverage,self.excluded,_=coverage([],[])
         self.settled = False
+        self.totals = Totals()
         self.key = self.previous = self.last = None
         self.latest = None
         self.confirming = False
@@ -91,7 +94,7 @@ class Game:
             self.reset()
         self.errors = list(obs.get("errors",[]))
         g = self.g
-        if phase=="final" and obs.get("errors"):
+        if obs.get("obstructed") or (phase=="final" and obs.get("errors")):
             self.key=self.latest=None
             g["remaining_s"]=obs.get("remaining_s")
             return
@@ -130,6 +133,8 @@ class Game:
                                  if g.get("self_seat") and g.get("initiator") else None)
         if phase=="settlement":
             self.settled=True
+            self.totals.add(obs.get("settlement"),obs.get("ocr"))
+            g["settlement"]=self.totals.display()
             g["last_visible_high"]=max(self.history[-1]) if self.history and max(self.history[-1]) else None
         if g.get("bids") and (not self.history or self.history[-1]!=g["bids"]):
             self.history.append(g["bids"])
@@ -173,7 +178,7 @@ class Game:
                 self.ranking=True
             elif any(menu.values()):
                 self.errors.append("等待三条线索识别完整")
-        self.key = state if self.options and not self.errors and phase in ("buy","clue_bid","final","public") and (
+        self.key = state if self.options and not self.errors and phase in DECISION_PHASES and (
             not self.settled and g.get("remaining_s") and g.get("balance") is not None) else None
         if not self.key:
             self.latest=None

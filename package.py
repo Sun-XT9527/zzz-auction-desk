@@ -9,7 +9,7 @@ root = Path(__file__).parent
 cli=argparse.ArgumentParser()
 cli.add_argument("--hud",action="store_true")
 hud=cli.parse_args().hud
-app = root / ("dist/HUD-0.2/AuctionDesk" if hud else "dist/AuctionDesk")
+app = root / ("dist/HUD-0.4/AuctionDesk" if hud else "dist/AuctionDesk")
 if not (app/"AuctionDesk.exe").is_file():
     raise SystemExit("Build AuctionDesk before packaging.")
 defaults = (root/"config/settings.example.json").read_bytes()
@@ -26,7 +26,7 @@ for path in files:
                                        ".mp4", ".mkv", ".mov", ".avi", ".png", ".jpg", ".jpeg"}
             or ".research" in path.relative_to(app).parts):
         raise SystemExit("Unexpected local file in the build. Use a clean build directory.")
-target = root / ("dist/AuctionDesk-HUD-0.2.zip" if hud else "dist/AuctionDesk-0.1.zip")
+target = root / ("dist/AuctionDesk-HUD-0.4.zip" if hud else "dist/AuctionDesk-0.1.zip")
 with ZipFile(target,"w",compression=ZIP_DEFLATED, compresslevel=3) as archive:
     for path in files:
         archive.write(path,path.relative_to(app.parent))

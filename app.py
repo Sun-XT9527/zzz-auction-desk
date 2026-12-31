@@ -3,18 +3,20 @@ import ctypes
 import json
 import logging
 import os
+import shutil
 from pathlib import Path
 import sys
 import threading
 import time
 
-from PySide6.QtCore import Qt,QThread,Signal,QTimer,QRectF
-from PySide6.QtGui import QColor,QPainter,QFontDatabase
+from PySide6.QtCore import Qt,QThread,Signal,QTimer,QRectF,QUrl,QSettings
+from PySide6.QtGui import QColor,QPainter,QFontDatabase,QDesktopServices
 from PySide6.QtWidgets import (QApplication,QWidget,QLabel,QVBoxLayout,QHBoxLayout,QPushButton,
     QComboBox,QCheckBox,QFileDialog,QSlider,QMessageBox)
 from auction.runtime import run
 from auction.hud import GameHud
 from auction.replay import settings, replay
+from auction.recording import Recorder
 
 from auction.history import History,PHASES,ACTIONS,money,rank_rows
 COLORS={"Z":"#fa6b66","S":"#ffc94b","A":"#be91fa","B":"#61acff","C":"#63cb90",None:"#9aa8b5"}
@@ -69,7 +71,11 @@ class Panel(QWidget):
         self.job=None
         self.hud=None
         self.expiry=None
-        self.setWindowTitle("拍卖观察台 · 贴窗版 0.2")
+        self.setWindowTitle("拍卖观察台 · 贴窗版 0.4")
+        home=Path(os.getenv("LOCALAPPDATA","."))/"AuctionDesk"
+        self.preferences=QSettings(str(home/"video.ini"),QSettings.IniFormat)
+        self.video_dir=Path(self.preferences.value("folder") or Path.home()/"Videos"/"AuctionDesk")
+        self.record_summary=""
         self.setWindowFlag(Qt.WindowStaysOnTopHint)
         self.setFixedWidth(410)
         self.setMinimumHeight(570)
@@ -131,6 +137,21 @@ class Panel(QWidget):
         self.follow_game.setChecked(True)
         self.follow_game.setToolTip("实时观察时主窗口最小化。用 Alt+Tab 返回观察台操作。")
         root.addWidget(self.follow_game)
+        self.capture_mode=QComboBox()
+        self.capture_mode.addItem("单窗口采集（推荐）","window")
+        self.capture_mode.addItem("屏幕区域（兼容观察）","screen")
+        self.capture_mode.setToolTip("单窗口只采集前台游戏；兼容模式可能受其他窗口遮挡，禁用录像。")
+        self.record=QCheckBox("录制对局 · 本地无声 MP4")
+        self.record.setToolTip("只录当前观察的游戏画面，可能包含游戏内昵称。切出或暂停自动分段，不上传。")
+        row(self.capture_mode,self.record)
+        self.video_info=label("","muted")
+        self.folder=QPushButton("录像目录")
+        self.change_folder=QPushButton("更改")
+        self.folder.clicked.connect(self.open_video_dir)
+        self.change_folder.clicked.connect(self.choose_video_dir)
+        self.capture_mode.currentIndexChanged.connect(self.record_mode)
+        self.record.toggled.connect(self.record_mode)
+        row(self.video_info,self.folder,self.change_folder)
         self.open=QPushButton("回放录像")
         self.open.setObjectName("primary")
         self.live=QPushButton("实时观察")
@@ -145,7 +166,7 @@ class Panel(QWidget):
         opacity.setRange(40,100)
         opacity.valueChanged.connect(self.change_opacity)
         opacity.setValue(round(self.cfg["opacity"]*100))
-        self.history=QPushButton("对局记录")
+        self.history=QPushButton("历史统计 / 复盘")
         self.history.clicked.connect(self.open_history)
         row(label("透明度","muted"),opacity,self.history)
         self.set_running(False)
@@ -166,11 +187,40 @@ class Panel(QWidget):
             self.expiry=None
 
     def set_running(self,active):
-        for w in (self.open,self.live,self.model,self.cloud,self.risk,self.follow_game):
+        for w in (self.open,self.live,self.model,self.cloud,self.risk,self.follow_game,
+                  self.capture_mode,self.change_folder):
             w.setEnabled(not active)
+        self.record_mode()
         self.pause.setEnabled(active)
         self.end.setEnabled(active)
         self.pause.setText("暂停")
+
+    def record_mode(self):
+        window=self.capture_mode.currentData()=="window"
+        if not window:
+            self.record.setChecked(False)
+        self.record.setEnabled(window and self.capture_mode.isEnabled())
+        self.video_info.setToolTip(str(self.video_dir))
+        self.folder.setToolTip(str(self.video_dir))
+        self.video_info.setText("仅单窗口模式可录像" if not window else
+                                f"最高 1080p · {min(5,self.cfg['fps'])} 帧/秒" if self.record.isChecked()
+                                else "录像关闭 · 仅实时观察可录")
+
+    def open_video_dir(self):
+        try:
+            self.video_dir.mkdir(parents=True,exist_ok=True)
+            if QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.video_dir))):
+                return
+        except OSError:
+            pass
+        QMessageBox.warning(self,"录像目录","目录不可用，请更改保存位置。")
+
+    def choose_video_dir(self):
+        folder=QFileDialog.getExistingDirectory(self,"选择本机录像目录",str(self.video_dir))
+        if folder:
+            self.video_dir=Path(folder)
+            self.preferences.setValue("folder",folder)
+            self.record_mode()
 
     def open_history(self):
         dialog=History(self)
@@ -184,6 +234,16 @@ class Panel(QWidget):
 
     def start(self,path):
         network=not path and self.cloud.isChecked()
+        recording=not path and self.record.isChecked() and self.capture_mode.currentData()=="window"
+        if recording:
+            try:
+                self.video_dir.mkdir(parents=True,exist_ok=True)
+                if shutil.disk_usage(self.video_dir).free<Recorder.reserve:
+                    QMessageBox.warning(self,"录像未启动","剩余空间不足 3 GiB，请更改录像目录或关闭录像。")
+                    return
+            except OSError:
+                QMessageBox.warning(self,"录像未启动","目录不可用，请更改录像目录或关闭录像。")
+                return
         if network and not os.getenv(self.cfg["key_env"]):
             QMessageBox.warning(self,"缺少密钥","找不到环境变量 "+self.cfg["key_env"])
             return
@@ -200,11 +260,19 @@ class Panel(QWidget):
             if self.hud:
                 self.showMinimized()
         cfg=dict(self.cfg,model=self.model.currentText(),risk=self.risk.currentText())
+        cfg["capture_mode"]=self.capture_mode.currentData()
+        if recording:
+            cfg["record_dir"]=str(self.video_dir)
+        self.record_summary=""
         self.snapshot=None
         self.job=Worker(cfg,path,network)
         self.job.signal.connect(self.show_data)
         self.job.finished.connect(self.finished)
         self.set_running(True)
+        if recording:
+            self.video_info.setText("等待游戏窗口，尚未录像")
+        elif path:
+            self.video_info.setText("本地回放 · 不录制")
         self.show_data({"status":"正在加载中文识别模型…"})
         self.job.start()
 
@@ -230,12 +298,17 @@ class Panel(QWidget):
                 self.showMinimized()
         else:
             self.job.pause.set()
+            if self.record.isChecked():
+                self.video_info.setText("已暂停录像")
             self.show_data({"status":"已暂停"})
             self.pause.setText("继续")
 
     def finished(self):
         self.close_hud()
         self.set_running(False)
+        if self.job.args[0].get("record_dir"):
+            self.record.setChecked(False)
+            self.video_info.setText(self.record_summary or "录像已结束，请检查目录")
         if self.job.failure:
             self.show_data({"status":"运行失败 · "+self.job.failure})
         elif self.snapshot and self.job.args[1]:
@@ -246,6 +319,12 @@ class Panel(QWidget):
             ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(int(self.winId())),0)
 
     def show_data(self,d):
+        if d.get("record_summary"):
+            self.record_summary=d["record_summary"]
+            self.video_info.setText(self.record_summary)
+            return
+        if d.get("recording"):
+            self.video_info.setText(d["recording"])
         if self.hud:
             if self.job and (self.job.pause.is_set() or self.job.stop.is_set()):
                 self.hud.timer.stop()
@@ -312,8 +391,11 @@ class Panel(QWidget):
             self.detail.setText("\n".join(lines))
         elif d.get("phase")=="settlement" and g.get("settlement"):
             s=g["settlement"]
-            self.advice.setText("结算 · 盲盒价值 "+money(s["value"]))
-            self.detail.setText("本人净收益  "+money(s.get("self_profit"))+"\n获拍者花费  "+money(s["winner_cost"])+"\n获拍者收益  "+money(s["winner_profit"])+"\n最后可见最高价  "+money(g.get("last_visible_high")))
+            self.advice.setText("结算 · 盲盒价值 "+money(s.get("value")))
+            self.detail.setText("本人净收益  "+money(s.get("self_profit"))+"\n获拍者花费  "+money(s.get("winner_cost"))+"\n获拍者收益  "+money(s.get("winner_profit"))+"\n最后可见最高价  "+money(g.get("last_visible_high")))
+        elif d.get("phase")=="settlement":
+            self.advice.setText("正在核对结算")
+            self.detail.setText("等待金额和各玩家收益显示完整。")
         else:
             self.advice.setText(" · ".join(d.get("errors",[])) or ("线索记录" if at is not None else "暂无有效建议"))
             clues=[c["text"] for c in d.get("known",[])[-3:]]
@@ -345,6 +427,10 @@ if __name__=="__main__":
     home=Path(os.getenv("LOCALAPPDATA","."))/"AuctionDesk"
     home.mkdir(parents=True,exist_ok=True)
     logging.basicConfig(filename=home/"app.log",level=logging.WARNING)
+    if sys.argv[1:]==["--video-smoke"]:
+        from tools.video_test import main as video_test
+        video_test()
+        sys.exit(0)
     if len(sys.argv)==4 and sys.argv[1]=="--replay":
         summary=replay(sys.argv[2],sys.argv[3],settings())
         Path(sys.argv[3]+".summary").write_text(json.dumps(summary))

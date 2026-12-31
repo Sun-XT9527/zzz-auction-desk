@@ -5,7 +5,29 @@ from uuid import uuid4
 
 import pytest
 
-from tools.export_valuation import export
+from tools.export_valuation import export, samples
+
+
+def test_public_opportunity_and_announcement(monkeypatch):
+    from auction.replay import Pipeline, settings
+    monkeypatch.setattr("auction.replay.Vision", lambda: None)
+    pipe = Pipeline(settings())
+    events = []
+    for i, (phase, actions) in enumerate([
+        ("public", []),
+        ("public", [dict(action="early_auction", cost=10000), dict(action="hold")]),
+        ("early", []), ("settlement", []),
+    ]):
+        obs = dict(phase=phase, round=2, balance=100000, spent=0, bounds=[0, 200000],
+                   remaining_s=10, actions=actions, errors=[])
+        if phase == "settlement":
+            obs["settlement"] = {"value": 123000}
+        pipe.apply(obs, i)
+        events.append(pipe.apply(obs, i + .2))
+    assert [e["request"] for e in events] == [False, True, False, False]
+    events[2]["request"] = True  # Even a mislabeled announcement is ineligible.
+    rows = samples(events, "example", pipe.game.g["game_id"], 123000)
+    assert [r["features"]["phase"] for r in rows] == ["public"]
 
 
 def test_grouped_export():

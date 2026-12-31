@@ -5,6 +5,9 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+from auction.phases import DECISION_PHASES
+from auction.settlement import Totals
+
 
 def read_events(source, game_id):
     if source.suffix.lower() == ".jsonl":
@@ -25,7 +28,7 @@ def read_events(source, game_id):
 
 def samples(events, group, game_id, value):
     rows = []
-    labels = set()
+    totals = Totals()
     ended = False
     previous_at = -1
     for event in events:
@@ -37,12 +40,10 @@ def samples(events, group, game_id, value):
         previous_at = event["at"]
         if obs["phase"] == "settlement":
             ended = True
-            label = (obs.get("settlement") or {}).get("value")
-            if label is not None:
-                labels.add(label)
+            totals.add(obs.get("settlement"),obs.get("ocr"))
         if ended or event.get("request") is not True or event.get("errors") or obs.get("errors"):
             continue
-        if game["phase"] != obs["phase"] or game["phase"] not in ("buy", "clue_bid", "final", "early"):
+        if game["phase"] != obs["phase"] or game["phase"] not in DECISION_PHASES:
             continue
         features = {key: game.get(key) for key in (
             "room", "rules_version", "round", "phase", "entry_fee", "balance",
@@ -52,7 +53,7 @@ def samples(events, group, game_id, value):
             features[key] = state.get(key)
         rows.append(dict(original_game_id=group, at=event["at"], features=features,
                          box_value=value, schema_version=1))
-    if labels != {value} or not rows:
+    if totals.value != value or not rows:
         raise ValueError(f"{group} 缺少有效决策快照，或结算与核对值不一致")
     return rows
 

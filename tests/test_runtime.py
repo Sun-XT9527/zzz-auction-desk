@@ -13,6 +13,33 @@ from test_core import BUY
 from test_video import frame
 
 
+def test_live_trace_deduplicates_and_preserves_round(monkeypatch):
+    from auction.history import details, games
+    from types import SimpleNamespace
+    monkeypatch.setattr("auction.replay.Vision", lambda: None)
+    pipe = runtime.Pipeline(settings())
+    path = Path(".research/mock") / str(time.time_ns()) / "history.sqlite3"
+    db = runtime.Journal(path)
+    trace = runtime.DecisionTrace(db)
+    ob = dict(BUY, round=2, errors=[], spent=0, bounds=[0, 100000])
+    scheduler = SimpleNamespace(status="时间不足")
+    try:
+        for i in range(4):
+            pipe.apply(ob, i)
+            trace.record(pipe.game, runtime.decision_status(pipe, scheduler), ob)
+        assert runtime.decision_status(pipe, None) == "离线"
+        for msg in ("已预留两次终拍请求", "请求超时", "已过期", "已暂停"):
+            trace.record(pipe.game, msg)
+    finally:
+        db.close()
+    gid, _, kind = games(path)[0]
+    assert kind == "live"
+    _, body = details(path, gid)
+    assert body.count("时间不足") == 1 and "第 2 轮 · 个人线索" in body
+    assert "等待连续帧确认" in body and "已暂停" in body and "请求超时" in body
+    assert "已预留两次终拍请求" in body and "已过期" in body
+
+
 def test_replay_cannot_call_cloud_even_if_requested(monkeypatch):
     home = Path(".research/mock") / str(time.time_ns())
     monkeypatch.setenv("LOCALAPPDATA", str(home))
@@ -43,6 +70,18 @@ def test_replay_cannot_call_cloud_even_if_requested(monkeypatch):
         db.close()
     assert len(rows) == 1 and rows[0][0] == "replay"
     assert json.loads(rows[0][1])["request"] is True
+
+
+def test_offline_reason_and_no_invalid_board_update(monkeypatch):
+    monkeypatch.setattr("auction.replay.Vision", lambda: None)
+    pipe = runtime.Pipeline(settings())
+    o = dict(BUY, balance=None, remaining_s=None, obstructed=True, actions=[],
+             items=[dict(cells=[1], complete=False)], errors=["互动消息区遮挡"])
+    pipe.apply(o, 0)
+    event = pipe.apply(o, .2)
+    assert "遮挡" in runtime.decision_status(pipe, None)
+    assert not pipe.game.items and not pipe.game.key and not event["request"]
+    assert not event["state"]["available_actions"]
 
 
 def test_live_simulated(monkeypatch):

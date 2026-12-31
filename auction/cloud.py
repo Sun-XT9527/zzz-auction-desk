@@ -6,6 +6,7 @@ from typing import Literal, Annotated
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 from .state import compact
+from .phases import DECISION_PHASES
 
 Money=Annotated[int,Field(ge=0,le=10**10)]
 Action=Literal["buy_clue","bid_clue","skip","early_auction","hold","pass","bid_lot","rank_clues"]
@@ -162,8 +163,16 @@ class Client:
         r.raise_for_status()
         data=r.json()
         usage=data.get("usage") or {}
-        tokens=usage.get("total_tokens") if isinstance(usage,dict) else None
-        return data["choices"][0]["message"]["content"],tokens if type(tokens) is int and tokens>=0 else 0
+        usage=usage if isinstance(usage,dict) else {}
+        details=usage.get("prompt_tokens_details") or {}
+        counts=dict(tokens=usage.get("total_tokens"),input_tokens=usage.get("prompt_tokens"),
+                    output_tokens=usage.get("completion_tokens"),
+                    cached_tokens=details.get("cached_tokens") if isinstance(details,dict) else None)
+        counts={k:v for k,v in counts.items() if type(v) is int and v>=0}
+        if "tokens" not in counts and {"input_tokens","output_tokens"} <= counts.keys():
+            counts["tokens"]=counts["input_tokens"]+counts["output_tokens"]
+        counts["beijing"]=url=="https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+        return data["choices"][0]["message"]["content"],counts
 
 
 class Scheduler:
@@ -192,6 +201,7 @@ class Scheduler:
         self.sent=set()
         self.status="就绪"
         self.last_valid={}
+        self.failures={}
         self.clue_prices={}
         self.epoch+=1
 
@@ -241,7 +251,7 @@ class Scheduler:
             self.epoch+=1
         self.active_key=game.key
         seconds=g.get("remaining_s")
-        if seconds is not None and g["phase"] in ("buy","clue_bid","public","final"):
+        if seconds is not None and g["phase"] in DECISION_PHASES:
             end=captured+seconds-cfg["reserve"]
             # Informational rankings remain visible during the game's overtime
             # countdown. Do not extend the timeout of a pending request.
@@ -265,8 +275,8 @@ class Scheduler:
             if cached:
                 game.latest=game.previous=cached
                 self.status="已返回"
-            elif self.status=="正在复核画面":
-                self.status="分析中"
+            else:
+                self.status=self.failures.get(game.key,"分析中")
             return
         if retry and now<self.retry_at[game.key]:
             self.status="等待补发"
@@ -287,6 +297,7 @@ class Scheduler:
             self.retry_at.pop(game.key)
             self.retried.add(game.key)
         self.sent.add(game.key)
+        self.failures.pop(game.key,None)
         self.requests+=1
         self.status="重新分析中" if retry else "分析中"
         payload=game.payload()
@@ -310,7 +321,11 @@ class Scheduler:
                 while True:
                     event["attempts"]+=1
                     try:
-                        raw,event["tokens"]=await self.client.ask(payload)
+                        raw,usage=await self.client.ask(payload)
+                        if isinstance(usage,dict):
+                            event.update(usage)
+                        else:
+                            event["tokens"]=usage
                         received=True
                         break
                     except httpx.ConnectError:
@@ -325,6 +340,10 @@ class Scheduler:
             status="已返回"
         except httpx.HTTPStatusError as exc:
             status=f"接口错误 {exc.response.status_code}"
+        except asyncio.CancelledError:
+            self.events.append(dict(**event,status="观察停止，请求未完成",result=None,
+                                    ms=round(1000*(self.now()-start))))
+            raise
         except (httpx.TimeoutException,TimeoutError):
             status="请求超时"
         except httpx.HTTPError:
@@ -344,6 +363,7 @@ class Scheduler:
         if same_game:
             self.tokens+=event["tokens"]
         recoverable=received or status=="请求超时"
+        transport_status=status
         if not current():
             status="已过期"
             result=None
@@ -352,6 +372,10 @@ class Scheduler:
             if result:
                 game.latest=game.previous=result
                 self.last_valid[key]=result
+        if same_game and not result:
+            self.failures[key]=status
+        if transport_status!=status and transport_status!="已返回":
+            event["error"]=transport_status
         if (same_game and self.phase_id==payload["game_state"]["phase_id"] and
                 not result and recoverable and key not in self.retried and key not in self.last_valid
                 and end-self.now()>=cfg["min_request_seconds"]+.4):

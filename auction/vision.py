@@ -208,8 +208,15 @@ class Vision:
         if "参考估值" not in read("anchor",605,130,140,36):
             o["phase"]="unknown"
             return
-        o["items"]=board(f)
         o["balance"]=num("balance",1569,34,125,36)
+        if o["balance"] is None and sec is None:
+            text=self.raw["balance"][0]
+            if any(part in text for part in ("消息区","精息区","互动消息")):
+                # Do not read or persist a chat panel as an auction clue or bid.
+                o.update(obstructed=True,errors=["互动消息区遮挡，请移开浮窗或使用单窗口采集"])
+                o["ocr"]={}
+                return
+        o["items"]=board(f)
         spent=read("spent",1265,163,433,46)
         m=re.search(r"[\d,]+$",spent)
         o["spent"]=amount(m[0]) if m else None

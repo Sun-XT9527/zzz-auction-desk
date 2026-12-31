@@ -13,6 +13,7 @@ FILES = {
     "config/settings.example.json", "docs/architecture.md", "docs/export.example.json",
     "docs/项目规范与目标.md", "tools/check_source.py", "tools/export_valuation.py",
     "tools/hud_test.py", "tools/install_test.ps1", "tools/prepare.py", "tools/samples.py",
+    "tools/video_test.py",
 }
 MODULE = re.compile(r"(?:auction/[a-z_][a-z_0-9]*|tests/test_[a-z_0-9]+)\.py")
 RULES = {

@@ -34,6 +34,7 @@
 !/tools/hud_test.py
 !/tools/samples.py
 !/tools/check_source.py
+!/tools/video_test.py
 
 **/__pycache__/
 **/.env*

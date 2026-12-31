@@ -65,6 +65,7 @@ class Pipeline:
             stable=bool(current and match and
                         basis(previous)==basis(o) and not o["errors"] and o.get("remaining_s"))
         self.previous=signature
+        self.stable=stable
         if not stable or o["phase"] in ("unknown","paused"):
             g.key=g.latest=None
             g.confirming=(o["phase"] in ("unknown",g.g["phase"]) and

@@ -28,6 +28,8 @@ def lines(data,now):
     timer=f"{seconds} s" if seconds is not None else ""
     if data.get("errors"):
         return title,timer,"等待确认",data["errors"][0],False
+    if phase=="settlement" and not g.get("settlement"):
+        return title,"","正在核对结算","等待金额和各玩家收益显示完整",False
     if phase=="settlement" and g.get("settlement"):
         s=g["settlement"]
         return title,"","净收益  "+money(s.get("self_profit")),"盲盒价值  "+money(s.get("value")),False
@@ -128,6 +130,9 @@ class GameHud(QWidget):
         if now>=self.data.get("fresh_until",0):
             self.data={}
         content=lines(self.data or {"status":"等待最新画面"},now)
+        recording=self.data.get("recording")
+        if recording:
+            content=(recording+"  ·  "+content[0],*content[1:])
         if content!=self.content:
             self.content=content
             self.update()
