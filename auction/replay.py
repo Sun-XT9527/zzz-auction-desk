@@ -8,6 +8,7 @@ import numpy as np
 from .vision import Vision
 from .config import settings
 from .state import Game, compact, digest
+from .player_actions import PlayerActions
 
 
 class Journal:
@@ -22,6 +23,15 @@ class Journal:
         with self.db:
             self.db.execute("INSERT INTO log(game_id,at,kind,data) VALUES(?,?,?,?)",(gid,ts,kind,compact(data)))
 
+    def save_frame(self,gid,ts,kind,event):
+        event=dict(event)
+        actions=event.pop("player_actions",())
+        rows=[(gid,ts,kind,compact(event))]
+        rows.extend((gid,ts,"player_action",compact(dict(action,source=kind)))
+                    for action in actions)
+        with self.db:
+            self.db.executemany("INSERT INTO log(game_id,at,kind,data) VALUES(?,?,?,?)",rows)
+
     def close(self):
         self.db.close()
 
@@ -34,14 +44,25 @@ class Pipeline:
         self.shown=None
         self.observation={}
         self.seen=set()
+        self.player_actions=PlayerActions()
+        self.observed_at=None
+
+    def interrupt(self):
+        self.previous=None
+        self.observed_at=None
+        self.player_actions.interrupt()
 
     def feed(self,frame,at):
         return self.apply(self.vision.scan(frame),at)
 
     def apply(self,o,at):
         previous=self.observation
+        previous_at=self.observed_at
+        self.observed_at=at
         self.observation=o
         g=self.game
+        if o["phase"] in ("unknown","paused","idle","history","settlement") or o.get("obstructed"):
+            self.player_actions.interrupt()
         signature=digest({k:v for k,v in o.items() if k not in ("ocr","ms","remaining_s","draft")})
         stable=signature==self.previous
         if not stable and self.previous and g.key and o["phase"]==g.g["phase"]:
@@ -77,15 +98,23 @@ class Pipeline:
                                   not o.get("balance") or not o.get("remaining_s")):
             o["errors"].append("等待关键金额和时间确认")
         g.update(o)
+        actions=[]
+        if not g.errors and g.g["phase"]==o["phase"] and o["phase"] in ("buy","clue_bid","public","early","final"):
+            actions=self.player_actions.observe(g.g,o,at,(previous,previous_at) if previous_at is not None else None)
+        else:
+            self.player_actions.interrupt()
         if o["phase"]=="unknown":
             g.confirming=True
-        if self.shown==signature and (not g.key or g.key in self.seen):
+        if not actions and self.shown==signature and (not g.key or g.key in self.seen):
             return None
         self.shown=signature
         request=g.key is not None and g.key not in self.seen
         if request:
             self.seen.add(g.key)
-        return dict(at=round(at,3),observation=o,request=request,state=g.payload(),errors=g.errors)
+        event=dict(at=round(at,3),observation=o,request=request,state=g.payload(),errors=g.errors)
+        if actions:
+            event["player_actions"]=actions
+        return event
 
 
 def frames(path,fps):

@@ -1,12 +1,12 @@
 param(
-    [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs/AuctionDesk-0.4'),
+    [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs/AuctionDesk-0.4.1'),
     [switch]$NoShortcut
 )
 
 $ErrorActionPreference = 'Stop'
 $source = Join-Path $PSScriptRoot 'AuctionDesk'
 if (!(Test-Path -LiteralPath (Join-Path $source 'AuctionDesk.exe'))) {
-    $source = Join-Path $PSScriptRoot 'dist/HUD-0.4/AuctionDesk'
+    $source = Join-Path $PSScriptRoot 'dist/HUD-0.4.1/AuctionDesk'
     if (!(Test-Path -LiteralPath (Join-Path $source 'AuctionDesk.exe'))) {
         $source = Join-Path $PSScriptRoot 'dist/AuctionDesk'
     }
@@ -23,7 +23,7 @@ if (Test-Path -LiteralPath $dest) {
 }
 if (!$NoShortcut) {
     $menu = [Environment]::GetFolderPath('Programs')
-    $link = Join-Path $menu 'AuctionDesk 0.4.lnk'
+    $link = Join-Path $menu 'AuctionDesk 0.4.1.lnk'
     if (Test-Path -LiteralPath $link) { throw 'Shortcut exists. Use -NoShortcut to keep it.' }
 }
 New-Item -ItemType Directory -Path $dest | Out-Null

@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel, QPushBut
                                QTextEdit, QVBoxLayout, QWidget, QTabWidget)
 from .statistics import Overview, matches
 from .settlement import Totals
+from .player_actions import adoption, advice_for_action
 
 PHASES={"buy":"个人线索","public":"公共线索","clue_bid":"线索拍卖","early":"提前抢拍",
         "final":"最终竞拍","history":"已有线索","idle":"大厅","settlement":"结算","paused":"弹窗遮挡","unknown":"等待稳定画面"}
@@ -61,6 +62,13 @@ def games(path):
 
 def details(path,gid):
     rows=query(path,"SELECT at,kind,data FROM log WHERE game_id=? ORDER BY rowid",(gid,))
+    rows=[(at,kind,json.loads(raw)) for at,kind,raw in rows]
+    presentations={}
+    for _,kind,data in rows:
+        if kind=="advice_presented":
+            presentations[data["span_id"]]=data.copy()
+        elif kind=="advice_ended" and data["span_id"] in presentations:
+            presentations[data["span_id"]]["until"]=data["until"]
     g={}
     result={}
     totals=Totals()
@@ -73,11 +81,35 @@ def details(path,gid):
     tokens=calls=0
     last_bids=None
     start=None
-    for at,kind,raw in rows:
+    is_replay=any(kind=="replay" for _,kind,_ in rows)
+    for at,kind,data in rows:
         if start is None:
             start=at
-        ts=f"{at if kind=='replay' else at-start:5.1f}s"
-        data=json.loads(raw)
+        ts=f"{at if is_replay else at-start:5.1f}s"
+        if kind=="advice_presented":
+            timeline.append(f"{ts}    建议已展示 · {ACTIONS.get(data['result']['decision'],'—')}")
+            continue
+        if kind=="advice_ended":
+            continue
+        if kind=="player_action":
+            names={"buy_clue":"个人线索到手","clue_acquired":"拍卖线索出现获得标记",
+                   "lot_bid":"本人终拍报价已更新","early_auction":"本人发起抢拍"}
+            name=names[data["kind"]]
+            if data.get("slot"):
+                name+=f" #{data['slot']}"
+            if data["kind"]=="lot_bid":
+                name+=f" · 报价 {money(data['amount'])}"
+            elif data["kind"] in ("clue_acquired","buy_clue"):
+                name+=f" · 实付 {money(data['amount'])}"
+            matched=advice_for_action(data,presentations.values()) if not is_replay else None
+            followed=adoption(data,matched)
+            if matched:
+                label="与建议一致" if followed is True else "与建议不同" if followed is False else "采纳无法判断"
+                name+=f" · {label}"
+            elif not is_replay:
+                name+=" · 无法关联有效建议"
+            timeline.append(f"{ts}    本人操作 · {name}")
+            continue
         if kind=="diagnostic":
             if data.get("reason","").startswith("离线") or data.get("offline"):
                 offline=True

@@ -222,7 +222,7 @@ def capture(cfg,stop,paused,buffer):
         stop.set()
 
 
-async def run(cfg,source,network,stop,paused,notify):
+async def run(cfg,source,network,stop,paused,notify,presentations=None):
     pipe=await asyncio.to_thread(Pipeline,cfg)
     game=pipe.game
     db=Journal(Path(os.getenv("LOCALAPPDATA","."))/"AuctionDesk"/"history.sqlite3")
@@ -230,6 +230,12 @@ async def run(cfg,source,network,stop,paused,notify):
     trace=DecisionTrace(db,offline=scheduler is None) if not source else None
     def flush():
         nonlocal elapsed
+        if presentations is not None:
+            while True:
+                try:
+                    db.save(*presentations.get_nowait())
+                except queue.Empty:
+                    break
         if scheduler:
             while scheduler.events:
                 item=scheduler.events.pop(0)
@@ -261,7 +267,7 @@ async def run(cfg,source,network,stop,paused,notify):
                 game.key=game.latest=None
                 if scheduler:
                     scheduler.suspend(game)
-                pipe.previous=None
+                pipe.interrupt()
                 pipe.vision.cache.clear()
                 if trace:
                     trace.record(game,"已暂停")
@@ -281,7 +287,7 @@ async def run(cfg,source,network,stop,paused,notify):
                     epoch=buf.epoch
                     if epoch!=last_epoch:
                         last_epoch=epoch
-                        pipe.previous=None
+                        pipe.interrupt()
                         pipe.vision.cache.clear()
                         game.key=game.latest=None
                         if scheduler:
@@ -292,7 +298,7 @@ async def run(cfg,source,network,stop,paused,notify):
             if img is None:
                 pipe.vision.cache.clear()
                 game.key=game.latest=None
-                pipe.previous=None
+                pipe.interrupt()
                 if scheduler:
                     scheduler.suspend(game)
                 trace.record(game,buf.reason)
@@ -305,7 +311,7 @@ async def run(cfg,source,network,stop,paused,notify):
                 continue
             if not source and (time.monotonic()-ts>cfg["frame_ttl"] or region(cfg["window"]) is None or epoch!=buf.epoch):
                 game.key=game.latest=None
-                pipe.previous=None
+                pipe.interrupt()
                 if scheduler:
                     scheduler.suspend(game)
                 trace.record(game,"画面过期或窗口失焦")
@@ -317,7 +323,7 @@ async def run(cfg,source,network,stop,paused,notify):
                 elapsed=None
             flush()
             if event:
-                db.save(game.g["game_id"],ts,"replay" if source else "live",event)
+                db.save_frame(game.g["game_id"],ts,"replay" if source else "live",event)
             ob=pipe.observation
             if scheduler:
                 if scheduler.game_id!=game.g["game_id"]:
@@ -337,6 +343,7 @@ async def run(cfg,source,network,stop,paused,notify):
                         captured=ts,fresh_until=ts+cfg["frame_ttl"],unread=len(game.unread),
                         g=game.g.copy(),items=list(game.items.values()),known=list(game.known.values()),
                         result=result,errors=game.errors,coverage=game.coverage,actions=game.options if game.key else [],ms=ob.get("ms"),at=ts if source else None,
+                        advice_id=scheduler.advice_ids.get(game.key) if scheduler and result else None,
                         tokens=scheduler.tokens if scheduler else 0,elapsed=elapsed,
                         ttl=min(ts+cfg["frame_ttl"],scheduler.deadline) if scheduler and result else None))
     finally:
@@ -345,7 +352,7 @@ async def run(cfg,source,network,stop,paused,notify):
             trace.record(game,"观察停止")
         if scheduler:
             await scheduler.close()
-            flush()
+        flush()
         if stream:
             stream.close()
         if thread:

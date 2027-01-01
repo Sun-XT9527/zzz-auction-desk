@@ -75,7 +75,7 @@ def lines(data,now):
 
 
 class GameHud(QWidget):
-    def __init__(self,title,opacity):
+    def __init__(self,title,opacity,presentation=None):
         super().__init__(None,Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint |
                          Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput)
         self.setWindowTitle("拍卖观察台 · 贴窗")
@@ -85,6 +85,7 @@ class GameHud(QWidget):
         self.setWindowOpacity(opacity)
         self.resize(512,92)
         self.title=title
+        self.presentation=presentation
         self.area=None
         self.data={}
         self.content=lines({},0)
@@ -108,6 +109,8 @@ class GameHud(QWidget):
         self.follow()
 
     def detach(self):
+        if self.presentation:
+            self.presentation({},time.monotonic())
         if self.area is not None or self.data:
             self.after=time.monotonic()
         self.data={}
@@ -136,6 +139,8 @@ class GameHud(QWidget):
         if content!=self.content:
             self.content=content
             self.update()
+        if self.presentation:
+            self.presentation(self.data if content[-1] and self.isVisible() else {},now)
 
     def place(self,area):
         # Win32 client coordinates include the monitor origin and physical DPI.

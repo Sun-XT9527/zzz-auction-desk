@@ -116,4 +116,5 @@ def test_live_simulated(monkeypatch):
     rows=db.execute("SELECT data FROM log WHERE kind='cloud'").fetchall()
     db.close()
     assert len(rows)==1 and json.loads(rows[0][0])["tokens"]==100
+    assert shown[0]["advice_id"]==json.loads(rows[0][0])["advice_id"]
     assert "ocr" not in rows[0][0] and "image" not in rows[0][0]

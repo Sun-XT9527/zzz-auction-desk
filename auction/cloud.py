@@ -1,6 +1,7 @@
 import asyncio
 import os
 import time
+from uuid import uuid4
 from typing import Literal, Annotated
 
 import httpx
@@ -201,6 +202,7 @@ class Scheduler:
         self.sent=set()
         self.status="就绪"
         self.last_valid={}
+        self.advice_ids={}
         self.failures={}
         self.clue_prices={}
         self.epoch+=1
@@ -233,6 +235,7 @@ class Scheduler:
             self.phase_id=g["phase_id"]
             self.deadline=None
             self.last_valid.clear()
+            self.advice_ids.clear()
             self.clue_prices.clear()
         now=self.now()
         if game.confirming and self.active_key and self.deadline is not None:
@@ -372,6 +375,7 @@ class Scheduler:
             if result:
                 game.latest=game.previous=result
                 self.last_valid[key]=result
+                event["advice_id"]=self.advice_ids[key]=uuid4().hex
         if same_game and not result:
             self.failures[key]=status
         if transport_status!=status and transport_status!="已返回":

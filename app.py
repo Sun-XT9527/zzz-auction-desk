@@ -5,6 +5,7 @@ import logging
 import os
 import shutil
 from pathlib import Path
+from queue import SimpleQueue
 import sys
 import threading
 import time
@@ -17,6 +18,7 @@ from auction.runtime import run
 from auction.hud import GameHud
 from auction.replay import settings, replay
 from auction.recording import Recorder
+from auction.advice_log import AdvicePresentation
 
 from auction.history import History,PHASES,ACTIONS,money,rank_rows
 COLORS={"Z":"#fa6b66","S":"#ffc94b","A":"#be91fa","B":"#61acff","C":"#63cb90",None:"#9aa8b5"}
@@ -53,10 +55,11 @@ class Worker(QThread):
         self.stop=threading.Event()
         self.pause=threading.Event()
         self.failure=None
+        self.presentations=SimpleQueue()
 
     def run(self):
         try:
-            asyncio.run(run(*self.args,self.stop,self.pause,self.signal.emit))
+            asyncio.run(run(*self.args,self.stop,self.pause,self.signal.emit,self.presentations))
         except Exception as exc:
             self.failure=type(exc).__name__
             logging.error("工作线程异常 %s",self.failure)
@@ -69,9 +72,10 @@ class Panel(QWidget):
         self.cfg=settings()
         self.snapshot=None
         self.job=None
+        self.presentation=None
         self.hud=None
         self.expiry=None
-        self.setWindowTitle("拍卖观察台 · 贴窗版 0.4")
+        self.setWindowTitle("拍卖观察台 · 贴窗版 0.4.1")
         home=Path(os.getenv("LOCALAPPDATA","."))/"AuctionDesk"
         self.preferences=QSettings(str(home/"video.ini"),QSettings.IniFormat)
         self.video_dir=Path(self.preferences.value("folder") or Path.home()/"Videos"/"AuctionDesk")
@@ -185,6 +189,12 @@ class Panel(QWidget):
             self.advice.setText("建议已失效")
             self.detail.clear()
             self.expiry=None
+        if not self.hud and self.presentation and (not self.expiry or not self.isVisible() or self.isMinimized()):
+            self.presentation.update({},time.monotonic())
+
+    def show_advice(self,data,now):
+        if self.presentation:
+            self.presentation.update(data,now)
 
     def set_running(self,active):
         for w in (self.open,self.live,self.model,self.cloud,self.risk,self.follow_game,
@@ -249,7 +259,7 @@ class Panel(QWidget):
             return
         if not path:
             if self.follow_game.isChecked():
-                self.hud=GameHud(self.cfg["window"],self.windowOpacity())
+                self.hud=GameHud(self.cfg["window"],self.windowOpacity(),self.show_advice)
                 self.setWindowFlag(Qt.WindowStaysOnTopHint,False)
                 self.show()
             if ((self.hud and not self.hud.begin()) or
@@ -266,6 +276,8 @@ class Panel(QWidget):
         self.record_summary=""
         self.snapshot=None
         self.job=Worker(cfg,path,network)
+        queue=self.job.presentations
+        self.presentation=AdvicePresentation(lambda *entry: queue.put(entry)) if network else None
         self.job.signal.connect(self.show_data)
         self.job.finished.connect(self.finished)
         self.set_running(True)
@@ -286,6 +298,7 @@ class Panel(QWidget):
             self.showNormal()
 
     def halt(self):
+        self.show_advice({},time.monotonic())
         self.job.stop.set()
         self.show_data({"status":"停止中"})
 
@@ -297,6 +310,7 @@ class Panel(QWidget):
                 self.hud.timer.start()
                 self.showMinimized()
         else:
+            self.show_advice({},time.monotonic())
             self.job.pause.set()
             if self.record.isChecked():
                 self.video_info.setText("已暂停录像")
@@ -412,8 +426,11 @@ class Panel(QWidget):
         required=self.layout().totalHeightForWidth(self.width())
         self.resize(self.width(),max(570,required,self.layout().minimumSize().height()))
         self.layout().activate()
+        if not self.hud:
+            self.show_advice(d if result and self.isVisible() and not self.isMinimized() else {},time.monotonic())
 
     def closeEvent(self,event):
+        self.show_advice({},time.monotonic())
         if self.hud:
             self.hud.timer.stop()
             self.hud.detach()

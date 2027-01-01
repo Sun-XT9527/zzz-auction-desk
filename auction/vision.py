@@ -290,6 +290,7 @@ class Vision:
                 if (tick[:,:,1]-tick[:,:,2]>75).sum()>350:
                     if "藏品" in text:
                         o["clues"].append(clue(text,phase,o["round"]))
+                        o.setdefault("acquired",[]).append(dict(slot=i+1,text=preview(text)))
                     continue
                 button=f[401+dy:428+dy,1630:1758]
                 if (button.min(2)>165).sum()<65:
