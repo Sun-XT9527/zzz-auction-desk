@@ -8,6 +8,8 @@ import rapidocr_onnxruntime
 from rapidocr_onnxruntime.ch_ppocr_rec.text_recognize import TextRecognizer
 from .config import RULES
 from .catalog import amount, clue, preview
+from .catalog import DB
+from .category_icons import CategoryIcons
 
 PHASES = {"线索购买":"buy", "公共线索":"public", "线索拍卖":"clue_bid",
           "抢拍阶段":"early", "出价阶段":"final"}
@@ -42,7 +44,12 @@ def continuous_edges(tile,fill_value):
     return True
 
 
-def board(frame):
+CATALOG_SHAPES = {}
+for _row in DB["items"]:
+    CATALOG_SHAPES.setdefault((_row["q"], _row["w"], _row["h"]), set()).add(_row["cat"])
+
+
+def board(frame, category_icons=None, glyphs=None):
     # Grid index is row-major. Detect solid borders independently of the fill.
     hsv=cv2.cvtColor(frame[235:918,265:1080],cv2.COLOR_BGR2HSV)
     h,s,v=cv2.split(hsv)
@@ -70,12 +77,20 @@ def board(frame):
         light=np.uint8((icon[:,:,2]>val+20)&(icon[:,:,1]<115))
         cat=None
         if complete and light.sum()>150:
-            # Only classify the two calibrated glyphs, by their interior geometry.
-            cut=light[14:28,14:28].mean()
-            if cut>.72 and light[:,0:5].mean()<.2:
-                cat="收藏纪念"
-            elif .16<cut<.65 and light[:,:6].mean()>.13:
-                cat="战术装备"
+            if glyphs is not None and q is not None:
+                glyphs[(col,row)]=light
+            allowed=CATALOG_SHAPES.get((q,width,height), set())
+            if category_icons is not None:
+                cat=category_icons.classify(light,allowed)
+            else:
+                # Compatibility for checkouts without a local calibration.
+                cut=light[14:28,14:28].mean()
+                if cut>.72 and light[:,0:5].mean()<.2:
+                    cat="收藏纪念"
+                elif .16<cut<.65 and light[:,:6].mean()>.13:
+                    cat="战术装备"
+                if cat not in allowed:
+                    cat=None
         out.append(dict(cells=cells,pos=[col,row],w=width if complete else None,h=height if complete else None,
                         complete=complete,q=q,cat=cat,price=None))
     return sorted(out,key=lambda i:i["cells"][0])
@@ -87,6 +102,7 @@ class Vision:
         self.rec=TextRecognizer(dict(model_path=str(model),use_cuda=False,use_dml=False,
             intra_op_num_threads=2,inter_op_num_threads=1,rec_img_shape=[3,48,320],rec_batch_num=6))
         self.cache={}
+        self.category_icons=CategoryIcons.load()
         self.rec([np.zeros((48,100,3),np.uint8)])
 
     def read(self,name,x,y,w,h,trim=True,dark=False):
@@ -216,7 +232,7 @@ class Vision:
                 o.update(obstructed=True,errors=["互动消息区遮挡，请移开浮窗或使用单窗口采集"])
                 o["ocr"]={}
                 return
-        o["items"]=board(f)
+        o["items"]=board(f, getattr(self,"category_icons",None))
         spent=read("spent",1265,163,433,46)
         m=re.search(r"[\d,]+$",spent)
         o["spent"]=amount(m[0]) if m else None

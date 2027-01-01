@@ -35,6 +35,7 @@
 !/tools/samples.py
 !/tools/check_source.py
 !/tools/video_test.py
+!/tools/calibrate_icons.py
 
 **/__pycache__/
 **/.env*
