@@ -1,0 +1,88 @@
+name: Publication privacy
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  publication-privacy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check files and commit history
+        shell: python
+        run: |
+          from collections import Counter
+          from pathlib import PurePosixPath
+          import io, os, re, subprocess, zipfile
+          from xml.etree import ElementTree as ET
+          
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+          
+          EMAIL = re.compile(r"(?i)\b[A-Z0-9._%+-]+@(?:qq|foxmail|163|126|gmail|outlook|hotmail|icloud)\.com\b")
+          STUDENT = re.compile(r"(?im)(?:学\s*号|student[ _-]?(?:id|number))\s*[：:=]?\s*\d{8,14}(?!\d)|数据\s*\d{3}[_ -]*\d{10,12}(?!\d)")
+          STUDENT_PATH = re.compile(r"_(?:\d{10,12})_[^/]+")
+          MEMBERS = re.compile(r"(?m)^\s*(?:>\s*)?(?:\*\*)?(?:参赛单位|团队成员)\s*(?:[（(][^）)\n]*[）)])?[：:]\s*(?:\*\*)?\s*[\u3400-\u9fff]{2,}")
+          CREDENTIAL = re.compile(r"(?:gh[pousr]_[A-Za-z0-9]{25,}|github_pat_[A-Za-z0-9_]{30,}|sk-[A-Za-z0-9_-]{30,}|AIza[A-Za-z0-9_-]{35}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)")
+          RUNTIME_FILE = re.compile(r"(?i)\.(?:sqlite3?|db)(?:-(?:wal|shm|journal))?$|\.(?:log|jsonl|mp4|mkv|mov|avi|webm|wav|flac|pem|key|pfx)$")
+          PRIVATE_DIRS = {"recordings", "captures", "logs", ".research", "私人"}
+          TEXT = {".md", ".txt", ".py", ".ps1", ".yml", ".yaml", ".toml", ".ini", ".json", ".js", ".html", ".css", ".sql", ".xml"}
+          target = os.environ["GITHUB_REPOSITORY"].split("/")[-1]
+          issues = Counter()
+          seen = set()
+          
+          def scan(value):
+              if EMAIL.search(value): issues["personal email"] += 1
+              if STUDENT.search(value): issues["student ID"] += 1
+              if CREDENTIAL.search(value): issues["credential pattern"] += 1
+              if target == "ClaimPoint" and MEMBERS.search(value): issues["team identification"] += 1
+          
+          for rev in git("rev-list", "HEAD").decode().splitlines():
+              scan(git("show", "-s", "--format=%an%n%ae%n%cn%n%ce%n%B", rev).decode("utf-8"))
+              for entry in git("ls-tree", "-rz", rev).split(b"\0"):
+                  if not entry: continue
+                  fields, name = entry.split(b"\t", 1)
+                  mode, kind, sha = fields.decode("ascii").split()
+                  if kind != "blob": continue
+                  path = PurePosixPath(name.decode("utf-8"))
+                  obj = (sha, path)
+                  if obj in seen: continue
+                  seen.add(obj)
+                  scan(path.as_posix())
+                  if STUDENT_PATH.search(path.as_posix()): issues["identifier in file name"] += 1
+                  if RUNTIME_FILE.search(path.name) or PRIVATE_DIRS.intersection(path.parts):
+                      issues["runtime or private file"] += 1
+                  if path.name == ".env" or (path.name.startswith(".env.") and path.name not in {".env.example", ".env.sample"}):
+                      issues["local environment file"] += 1
+                  if target == "zzz-auction-desk" and path.name == "settings.json":
+                      issues["local settings"] += 1
+                  if path.suffix.lower() in {".zip", ".7z", ".rar"}:
+                      issues["archive needs a separate publication review"] += 1
+                  ext = path.suffix.lower()
+                  if ext not in TEXT | {".docx", ".pdf"} and path.name not in {".gitignore", ".gitattributes", "Dockerfile"}:
+                      continue
+                  data = git("cat-file", "blob", sha)
+                  if ext == ".docx":
+                      with zipfile.ZipFile(io.BytesIO(data)) as doc:
+                          for member in doc.namelist():
+                              scan(member)
+                              if member.endswith(".xml"):
+                                  root = ET.fromstring(doc.read(member))
+                                  for element in root:
+                                      scan("".join(element.itertext()))
+                  elif ext == ".pdf":
+                      output = subprocess.run(["pdftotext", "-", "-"], input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True).stdout
+                      scan(output.decode("utf-8"))
+                  else:
+                      scan(data.decode("utf-8-sig"))
+          if issues:
+              for label, count in sorted(issues.items()):
+                  print(f"{label}: {count}")
+              raise SystemExit(1)
+          print(f"Publication privacy checks passed for {len(seen)} tracked file versions.")
